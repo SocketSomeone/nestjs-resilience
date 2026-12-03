@@ -1,6 +1,15 @@
-import { of, tap } from 'rxjs';
+import { defer, lastValueFrom, Observable, of, tap, throwError } from 'rxjs';
 
-import { FixedBackoff, RetryStrategy } from '../../src/index.js';
+import {
+	DecorrelatedJitterBackoff,
+	EqualJitterBackoff,
+	ExponentialBackoff,
+	FibonacciBackoff,
+	FixedBackoff,
+	JitterBackoff,
+	LinearBackoff,
+	RetryStrategy
+} from '../../src/index.js';
 
 describe('Retry Strategy', () => {
 	const strategy = new RetryStrategy({
@@ -29,7 +38,7 @@ describe('Retry Strategy', () => {
 
 	it('should exceed retry limit', () => {
 		const clone = strategy.clone();
-		clone.updateOption('maxRetries', 2);
+		clone.updateOption('maxRetries', 1);
 
 		return new Promise<void>(resolve => {
 			clone.process(observable).subscribe({
@@ -54,5 +63,24 @@ describe('Retry Strategy', () => {
 				}
 			});
 		});
+	});
+
+	it.each([
+		FixedBackoff,
+		LinearBackoff,
+		ExponentialBackoff,
+		FibonacciBackoff,
+		JitterBackoff,
+		EqualJitterBackoff,
+		DecorrelatedJitterBackoff
+	])('should retry exactly maxRetries times with %o', async Backoff => {
+		const run = vi.fn<() => Observable<never>>(() => throwError(() => new Error('Test')));
+		const retry = new RetryStrategy({
+			maxRetries: 2,
+			backoff: new Backoff({ baseDelay: 1 })
+		});
+
+		await expect(lastValueFrom(retry.process(defer(run)))).rejects.toThrow('Test');
+		expect(run).toHaveBeenCalledTimes(3);
 	});
 });
