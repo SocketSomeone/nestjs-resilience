@@ -1,3 +1,5 @@
+import { SetMetadata } from '@nestjs/common';
+
 import {
 	CircuitBreakerStrategy,
 	FixedBackoff,
@@ -92,5 +94,18 @@ describe('Resilience Decorator', () => {
 		await expect(async () => await userService.getUserCircuitStrategy('1')).rejects.toThrow(
 			new Error('Circuit is open')
 		);
+	});
+
+	it('should keep metadata of the original method', () => {
+		const WithMetadata = SetMetadata('key', 'value');
+
+		class Service {
+			@UseResilience(timeoutStrategy)
+			@WithMetadata
+			async run() {}
+		}
+
+		const method = Object.getOwnPropertyDescriptor(Service.prototype, 'run')!.value;
+		expect(Reflect.getMetadata('key', method)).toBe('value');
 	});
 });

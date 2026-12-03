@@ -30,6 +30,15 @@ export function BaseResilienceDecorator(baseClass: any, strategies: Strategy[]) 
 			return command.execute(...args);
 		};
 
+		// Keep metadata set by decorators placed below this one
+		for (const key of Reflect.getOwnMetadataKeys(originalMethod)) {
+			Reflect.defineMetadata(
+				key,
+				Reflect.getOwnMetadata(key, originalMethod),
+				descriptor.value
+			);
+		}
+
 		return descriptor;
 	};
 }
