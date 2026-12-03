@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.0.1](https://github.com/SocketSomeone/nestjs-resilience/compare/4.0.0...4.0.1) (2026-12-03)
+
+### Bug Fixes
+
+* bulkhead, throttle and circuit breaker limits under concurrency ([#1182](https://github.com/SocketSomeone/nestjs-resilience/issues/1182)) ([b24988b](https://github.com/SocketSomeone/nestjs-resilience/commit/b24988b87587ebff362f4466052c2b940cc2925f))
+* dedupe hangs, falsy cache misses and fixed backoff retry count ([#1181](https://github.com/SocketSomeone/nestjs-resilience/issues/1181)) ([d4c9103](https://github.com/SocketSomeone/nestjs-resilience/commit/d4c910377ca694f4d97295c4ed25561354e36ae1))
+
 ## [4.0.0](https://github.com/SocketSomeone/nestjs-resilience/compare/3.1.2...4.0.0) (2026-09-02)
 
 ### Features
