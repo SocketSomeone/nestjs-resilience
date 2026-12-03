@@ -1,4 +1,15 @@
-import { of, take } from 'rxjs';
+import {
+	defer,
+	lastValueFrom,
+	NEVER,
+	Observable,
+	of,
+	retry,
+	take,
+	throwError,
+	timeout
+} from 'rxjs';
+import { delay } from 'rxjs/operators';
 
 import { BulkheadOptions, BulkheadRejectedException, BulkheadStrategy } from '../../src/index.js';
 
@@ -78,6 +89,46 @@ describe('Bulkhead Strategy', () => {
 					expect(err).toBeInstanceOf(BulkheadRejectedException);
 				}
 			});
+		});
+	});
+
+	describe('with other strategies', () => {
+		const single = () => new BulkheadStrategy({ maxConcurrent: 1, maxQueue: 1 });
+
+		it('should keep the concurrency limit after retries', async () => {
+			const strategy = single();
+			const failing = strategy.process(throwError(() => new Error('Test')));
+
+			await expect(lastValueFrom(failing.pipe(retry(3)))).rejects.toThrow('Test');
+			expect(strategy.executionSlots).toBe(1);
+		});
+
+		it('should be able to retry a queued call', async () => {
+			const strategy = single();
+			let calls = 0;
+
+			const active = lastValueFrom(strategy.process(of('active').pipe(delay(20))));
+			const queued = strategy.process(
+				defer(() => (++calls === 1 ? throwError(() => new Error('Test')) : of('queued')))
+			);
+
+			await expect(lastValueFrom(queued.pipe(retry(1), timeout(200)))).resolves.toBe(
+				'queued'
+			);
+			await expect(active).resolves.toBe('active');
+		});
+
+		it('should not run a queued call after its caller has left', () => {
+			const strategy = single();
+			const run = vi.fn<() => Observable<string>>(() => of('queued'));
+
+			const active = strategy.process(NEVER).subscribe();
+			strategy.process(defer(run)).subscribe().unsubscribe();
+			expect(strategy.queueSlots).toBe(1);
+
+			active.unsubscribe();
+			expect(run).not.toHaveBeenCalled();
+			expect(strategy.executionSlots).toBe(1);
 		});
 	});
 });
