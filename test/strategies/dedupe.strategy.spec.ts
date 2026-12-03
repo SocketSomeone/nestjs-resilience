@@ -1,4 +1,16 @@
-import { lastValueFrom, map, of, switchMap, throwError } from 'rxjs';
+import {
+	concat,
+	defer,
+	EMPTY,
+	lastValueFrom,
+	map,
+	NEVER,
+	Observable,
+	of,
+	switchMap,
+	throwError,
+	timeout
+} from 'rxjs';
 import { delay } from 'rxjs/operators';
 
 import { DedupeStrategy } from '../../src/index.js';
@@ -143,5 +155,41 @@ describe('DedupeStrategy', () => {
 		expect(success).toBe('success');
 		expect(failure).toBeInstanceOf(Error);
 		expect(failure.message).toBe('Failure');
+	});
+
+	it('should release the key when the source completes without a value', async () => {
+		strategy.process(EMPTY, command, 'key').subscribe();
+
+		const next = strategy.process(of('ok'), command, 'key').pipe(timeout(100));
+		await expect(lastValueFrom(next)).resolves.toBe('ok');
+	});
+
+	it('should release the key when the caller unsubscribes', async () => {
+		strategy.process(NEVER, command, 'key').subscribe().unsubscribe();
+
+		const next = strategy.process(of('ok'), command, 'key').pipe(timeout(100));
+		await expect(lastValueFrom(next)).resolves.toBe('ok');
+	});
+
+	it('should keep running for other callers when the first one unsubscribes', async () => {
+		const run = vi.fn<() => Observable<string>>(() => of('value').pipe(delay(30)));
+
+		const first = strategy.process(defer(run), command, 'key').subscribe();
+		const second = lastValueFrom(
+			strategy.process(defer(run), command, 'key').pipe(timeout(200))
+		);
+		first.unsubscribe();
+
+		await expect(second).resolves.toBe('value');
+		expect(run).toHaveBeenCalledTimes(1);
+	});
+
+	it('should not join a stream that has already emitted', async () => {
+		const stream = strategy.process(concat(of('old'), NEVER), command, 'key').subscribe();
+
+		const next = strategy.process(of('new'), command, 'key').pipe(timeout(100));
+		await expect(lastValueFrom(next)).resolves.toBe('new');
+
+		stream.unsubscribe();
 	});
 });
