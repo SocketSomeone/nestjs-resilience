@@ -1,4 +1,4 @@
-import { finalize, Observable, Subject, throwError } from 'rxjs';
+import { Observable } from 'rxjs';
 
 import { BulkheadRejectedException } from '../exceptions/index.js';
 import { BulkheadOptions } from '../interfaces/index.js';
@@ -12,9 +12,7 @@ export class BulkheadStrategy extends Strategy<BulkheadOptions> {
 
 	private active = 0;
 
-	private queue: Observable<any>[] = [];
-
-	private queue$ = new Subject<Observable<any>>();
+	private queue: (() => void)[] = [];
 
 	public get executionSlots(): number {
 		return this.options.maxConcurrent - this.active;
@@ -29,53 +27,37 @@ export class BulkheadStrategy extends Strategy<BulkheadOptions> {
 	}
 
 	public process<T>(observable: Observable<T>): Observable<T> {
-		if (this.executionSlots > 0) {
-			return this.concurrent(observable);
-		}
-
-		if (this.queueSlots > 0) {
-			return this.enqueue(observable);
-		}
-
-		return throwError(
-			() => new BulkheadRejectedException(this.options.maxConcurrent, this.options.maxQueue)
-		);
-	}
-
-	private concurrent<T>(observable: Observable<T>): Observable<T> {
-		this.active++;
-
-		return observable.pipe(
-			finalize(() => {
-				this.active--;
-				this.dequeue();
-			})
-		);
-	}
-
-	private enqueue<T>(observable: Observable<T>): Observable<T> {
-		this.queue.push(observable);
-
 		return new Observable(subscriber => {
-			this.queue$.subscribe(queuedObservable => {
-				if (queuedObservable === observable) {
-					return this.concurrent(observable).subscribe(subscriber);
-				}
-			});
+			const run = () => {
+				this.active++;
+				observable.subscribe(subscriber);
+				subscriber.add(() => {
+					this.active--;
+					this.dequeue();
+				});
+			};
+
+			if (this.executionSlots > 0) {
+				return run();
+			}
+
+			if (this.queueSlots > 0) {
+				this.queue.push(run);
+				subscriber.add(() => {
+					this.queue = this.queue.filter(queued => queued !== run);
+				});
+				return;
+			}
+
+			subscriber.error(
+				new BulkheadRejectedException(this.options.maxConcurrent, this.options.maxQueue)
+			);
 		});
 	}
 
 	private dequeue(): void {
-		if (this.executionSlots === 0) {
-			return;
+		if (this.executionSlots > 0) {
+			this.queue.shift()?.();
 		}
-
-		const observable = this.queue.shift();
-
-		if (!observable) {
-			return;
-		}
-
-		return this.queue$.next(observable);
 	}
 }

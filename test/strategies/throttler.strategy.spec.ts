@@ -1,4 +1,4 @@
-import { Observable, of } from 'rxjs';
+import { lastValueFrom, Observable, of } from 'rxjs';
 
 import { ThrottleOptions, ThrottlerException, ThrottleStrategy } from '../../src/index.js';
 
@@ -62,5 +62,16 @@ describe('ThrottlerStrategy', () => {
 				error: error => expect(error).toBeInstanceOf(ThrottlerException)
 			});
 		});
+	});
+
+	it('should apply the limit to concurrent calls', async () => {
+		const strategy = new ThrottleStrategy({ ttl: 1000, limit: 2 });
+		const command: any = 'concurrent';
+
+		const results = await Promise.allSettled(
+			Array.from({ length: 10 }, () => lastValueFrom(strategy.process(of(1), command)))
+		);
+
+		expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(2);
 	});
 });
