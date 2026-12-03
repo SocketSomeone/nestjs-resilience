@@ -15,9 +15,9 @@ export class DecorrelatedJitterBackoff extends Backoff {
 
 			previous = next;
 
-			yield formulaIntrisincValue *
-				DecorrelatedJitterBackoff.RP_SCALING_FACTOR *
-				this.baseDelay;
+			yield (
+				formulaIntrisincValue * DecorrelatedJitterBackoff.RP_SCALING_FACTOR * this.baseDelay
+			);
 
 			attempt += 1;
 		}
