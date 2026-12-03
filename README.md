@@ -76,21 +76,21 @@ import { User, NullUserObject } from './user.entity';
 @Injectable()
 export class GetUserByIdCommand extends ResilienceCommand {
     constructor(
-        private readonly factory: ResilienceFactory,
+        factory: ResilienceFactory,
         private readonly userService: UsersService
     ) {
         super([
             // You can use the injected factory to create a strategy
-            factory.createTimeout(1000),
+            factory.createTimeoutStrategy(1000),
             // Or you can create a strategy directly
-            ResilienceFactory.createFallback((id) => new NullUserObject(id))
+            ResilienceFactory.createFallbackStrategy((command, id) => new NullUserObject(id))
             // You can also use mannually created strategies
             // new TimeoutStrategy(1000),
         ]);
     }
 
-    async run(id: number): User {
-        return this.usersService.getUser(id);
+    async run(id: number): Promise<User> {
+        return this.userService.getUser(id);
     }
 }
 ```
@@ -109,13 +109,13 @@ You can use `@UseResilience()` decorator to wrap your **service** methods.
 
 ```typescript
 import { Injectable } from '@nestjs/common';
-import { TimeoutStrategy } from "./timeout.strategy";
+import { ResilienceFactory, TimeoutStrategy, UseResilience } from 'nestjs-resilience';
 import { NullUserObject, User } from './user.entity';
 
 @Injectable()
 export class UsersService {
-    @UseResilience(new TimeoutStrategy(1000), ResilienceFactory.createFallback((id) => new NullUserObject(id)))
-    async getUser(id: number): User {
+    @UseResilience(new TimeoutStrategy(1000), ResilienceFactory.createFallbackStrategy((command, id) => new NullUserObject(id)))
+    async getUser(id: number): Promise<User> {
         return this.httpService.get(`https://example.com/users/${id}`).toPromise();
     }
 }
@@ -129,7 +129,7 @@ You also can wrap your controller methods with `ResilienceInterceptor` and use a
 
 ```typescript
 import { Controller, Get, UseInterceptors } from '@nestjs/common';
-import { ResilienceInterceptor } from 'nestjs-resilience';
+import { ResilienceFactory, ResilienceInterceptor, TimeoutStrategy } from 'nestjs-resilience';
 import { UsersService } from './users.service';
 
 @Controller('users')
@@ -138,8 +138,8 @@ export class UsersController {
     }
 
     @Get()
-    @UseInterceptors(ResilienceInterceptor(new TimeoutStrategy(1000), ResilienceFactory.createFallback(() => [])))
-    async getUsers(): User[] {
+    @UseInterceptors(ResilienceInterceptor(new TimeoutStrategy(1000), ResilienceFactory.createFallbackStrategy(() => [])))
+    async getUsers(): Promise<User[]> {
         return this.usersService.getUsers();
     }
 }
@@ -147,17 +147,17 @@ export class UsersController {
 
 #### Observables
 
-We also support `Observable` as a return type. You can use it with `@UseResilienceObservable()` decorator or `ResilienceCommandObservable`.
+We also support `Observable` as a return type. You can use it with `@UseResilienceObservable()` decorator or `ResilienceObservableCommand`.
 
 ```typescript
 import { Injectable } from '@nestjs/common';
-import { TimeoutStrategy } from "./timeout.strategy";
+import { ResilienceFactory, TimeoutStrategy, UseResilienceObservable } from 'nestjs-resilience';
 import { NullUserObject, User } from './user.entity';
 import { Observable, of } from 'rxjs';
 
 @Injectable()
 export class UsersService {
-    @UseResilienceObservable(new TimeoutStrategy(1000), ResilienceFactory.createFallback((id) => new NullUserObject(id)))
+    @UseResilienceObservable(new TimeoutStrategy(1000), ResilienceFactory.createFallbackStrategy((command, id) => new NullUserObject(id)))
     getUser(id: number): Observable<User> {
         return of(new User(id, 'John Doe'));
     }
@@ -195,7 +195,7 @@ What it means? Let's take a look at the example:
 | `ThrottleStrategy`       | Limit the number of requests to a service                            |
 | `HealthCheckStrategy`    | Check the health of a service                                        |
 | `CacheStrategy`          | Cache the result of a service call                                   |
-| `DeduplicateStrategy`    | Prevent duplicate requests from being processed                      |
+| `DedupeStrategy`         | Prevent duplicate requests from being processed                      |
 
 
 
