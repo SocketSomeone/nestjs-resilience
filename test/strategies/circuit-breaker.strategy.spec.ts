@@ -1,4 +1,6 @@
-import { of, throwError } from 'rxjs';
+import { defer, lastValueFrom, Observable, of, throwError, timer } from 'rxjs';
+import { switchMap } from 'rxjs/operators';
+import { Keyv } from 'keyv';
 
 import {
 	CircuitBreakerStatus,
@@ -62,5 +64,84 @@ describe('CircuitBreakerStrategy', () => {
 
 		await expect(strategy.process(observable, null!).toPromise()).resolves.toEqual(1);
 		await expect(isClosed()).resolves.toBeTruthy();
+	});
+
+	describe('state', () => {
+		const fail = () => throwError(() => new Error('test'));
+		const create = (sleepWindowInMilliseconds = 5000) =>
+			new CircuitBreakerStrategy({
+				requestVolumeThreshold: 5,
+				errorThresholdPercentage: 50,
+				sleepWindowInMilliseconds
+			});
+		const call = (breaker: CircuitBreakerStrategy, run: () => Observable<any>) =>
+			lastValueFrom(breaker.process(defer(run), null!)).catch(() => undefined);
+
+		it('should open when the last request of the window succeeds', async () => {
+			const breaker = create();
+			let calls = 0;
+
+			for (let i = 0; i < 10; i++) {
+				await call(breaker, () => (++calls % 5 === 0 ? of(1) : fail()));
+			}
+
+			expect(calls).toBe(5);
+		});
+
+		it('should let a single request through when half-open', async () => {
+			const breaker = create(50);
+			for (let i = 0; i < 5; i++) {
+				await call(breaker, fail);
+			}
+			await new Promise(resolve => setTimeout(resolve, 70));
+
+			const run = vi.fn<() => Observable<any>>(() => timer(20));
+			await Promise.all(Array.from({ length: 10 }, () => call(breaker, run)));
+			expect(run).toHaveBeenCalledTimes(1);
+
+			await call(breaker, run);
+			expect(run).toHaveBeenCalledTimes(2);
+		});
+
+		it('should probe again when the half-open request never settles', async () => {
+			const breaker = create(50);
+			for (let i = 0; i < 5; i++) {
+				await call(breaker, fail);
+			}
+			await new Promise(resolve => setTimeout(resolve, 70));
+
+			const abandoned = breaker.process(new Observable(), null!).subscribe();
+			await new Promise(resolve => setTimeout(resolve, 10));
+			abandoned.unsubscribe();
+			await new Promise(resolve => setTimeout(resolve, 70));
+
+			await expect(call(breaker, () => of('ok'))).resolves.toBe('ok');
+		});
+
+		it('should count overlapping failures with a remote store', async () => {
+			const data = new Map<string, string>();
+			const wait = () => new Promise(resolve => setTimeout(resolve, 1));
+			const store = {
+				get: async (key: string) => (await wait(), data.get(key)),
+				set: async (key: string, value: string) => (await wait(), data.set(key, value)),
+				delete: async (key: string) => data.delete(key),
+				clear: async () => data.clear()
+			};
+			statesManager = new ResilienceStatesManager({ stores: [new Keyv({ store })] });
+
+			const breaker = create();
+			const run = vi.fn<() => Observable<any>>(() => timer(50).pipe(switchMap(fail)));
+
+			for (let i = 0; i < 4; i++) {
+				await Promise.all(
+					Array.from({ length: 5 }, async (_, index) => {
+						await new Promise(resolve => setTimeout(resolve, index * 5));
+						return call(breaker, run);
+					})
+				);
+			}
+
+			expect(run).toHaveBeenCalledTimes(5);
+		});
 	});
 });

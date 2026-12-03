@@ -1,4 +1,4 @@
-import { catchError, finalize, from, Observable, of, switchMap, tap, throwError } from 'rxjs';
+import { catchError, defer, finalize, Observable, of, switchMap, tap, throwError } from 'rxjs';
 
 import { ResilienceStatesManager } from '../resilience.states-manager.js';
 import { CircuitOpenedException } from '../exceptions/index.js';
@@ -21,6 +21,14 @@ interface CircuitBreakerState {
 	lastRequestTimeMs: number;
 }
 
+const INITIAL_STATE: CircuitBreakerState = {
+	status: CircuitBreakerStatus.Closed,
+	openedAt: 0,
+	failuresCount: 0,
+	succeedsCount: 0,
+	lastRequestTimeMs: 0
+};
+
 export class CircuitBreakerStrategy extends Strategy<CircuitBreakerOptions> {
 	private static readonly DEFAULT_OPTIONS: CircuitBreakerOptions = {
 		requestVolumeThreshold: 20,
@@ -41,96 +49,113 @@ export class CircuitBreakerStrategy extends Strategy<CircuitBreakerOptions> {
 		const statesManager = ResilienceStatesManager.getInstance();
 		const key = [this.name, command].join('/');
 
-		const state$ = from(
-			statesManager.wrap<CircuitBreakerState>(key, async () => ({
-				status: CircuitBreakerStatus.Closed,
-				openedAt: 0,
-				failuresCount: 0,
-				succeedsCount: 0,
-				lastRequestTimeMs: 0
-			}))
-		);
+		return defer(() =>
+			statesManager.update<CircuitBreakerState>(key, state => this.admit(state))
+		).pipe(
+			switchMap(({ status }) => {
+				const isProbe = status === CircuitBreakerStatus.HalfOpen;
+				let failed = false,
+					succeeded = false;
 
-		return state$.pipe(
-			switchMap(state => {
-				const isOpen = () => state.status === CircuitBreakerStatus.Open;
-				const isHalfOpen = () => state.status === CircuitBreakerStatus.HalfOpen;
-				const failuresPercentage = () =>
-					(state.failuresCount / this.options.requestVolumeThreshold!) * 100;
-
-				if (this.options.rollingWindowInMilliseconds) {
-					const rollingWindowHasExpired = () =>
-						Date.now() >=
-						state.lastRequestTimeMs + this.options.rollingWindowInMilliseconds!;
-					if (rollingWindowHasExpired()) {
-						state.failuresCount = 0;
-						state.succeedsCount = 0;
-						state.openedAt = 0;
-					}
-				}
-
-				state.lastRequestTimeMs = Date.now();
-
-				if (isOpen()) {
-					if (state.openedAt + this.options.sleepWindowInMilliseconds! > Date.now()) {
-						return this.getFallbackOrThrowError(new CircuitOpenedException());
-					}
-
-					state.status = CircuitBreakerStatus.HalfOpen;
-				}
-
-				if (this.options.cachedTimeoutInMilliseconds) {
-					observable = this.cacheStrategy.process(observable, command, ...args);
-				}
-
-				if (this.options.timeoutInMilliseconds) {
-					observable = this.timeoutStrategy.process(observable);
-				}
-
-				let wasError = false;
-
-				return observable.pipe(
-					tap(() => (state.succeedsCount = state.succeedsCount + 1)),
-					finalize(async () => {
-						if (
-							state.succeedsCount + state.failuresCount >=
-							this.options.requestVolumeThreshold!
-						) {
-							state.succeedsCount = 0;
-							state.failuresCount = 0;
-						}
-
-						if (isHalfOpen() && !wasError) {
-							state.status = CircuitBreakerStatus.Closed;
-						}
-
-						await statesManager.set(key, state);
+				return this.applyOptions(observable, command, ...args).pipe(
+					tap({
+						next: () => (succeeded = true),
+						error: () => (failed = true),
+						complete: () => (succeeded = true)
 					}),
-					catchError(error => {
-						state.failuresCount = state.failuresCount + 1;
-
-						if (
-							state.succeedsCount + state.failuresCount >=
-							this.options.requestVolumeThreshold!
-						) {
-							if (failuresPercentage() >= this.options.errorThresholdPercentage!) {
-								state.status = CircuitBreakerStatus.Open;
-								state.openedAt = Date.now();
-							}
+					finalize(() => {
+						// A cancelled request says nothing about the health of the service
+						if (!succeeded && !failed) {
+							return;
 						}
 
-						if (isHalfOpen()) {
-							state.status = CircuitBreakerStatus.Open;
-							state.openedAt = Date.now();
-						}
-
-						wasError = true;
-
-						return this.getFallbackOrThrowError(error);
+						statesManager
+							.update<CircuitBreakerState>(key, state =>
+								this.record(state, failed, isProbe)
+							)
+							.catch(error => this.logger.warn(`Failed to save state: ${error}`));
 					})
 				);
-			})
-		) as Observable<T>;
+			}),
+			catchError(error => this.getFallbackOrThrowError<T>(error))
+		);
+	}
+
+	private applyOptions<T>(
+		observable: Observable<T>,
+		command: BaseCommand,
+		...args
+	): Observable<T> {
+		if (this.options.cachedTimeoutInMilliseconds) {
+			observable = this.cacheStrategy.process(observable, command, ...args);
+		}
+
+		if (this.options.timeoutInMilliseconds) {
+			observable = this.timeoutStrategy.process(observable);
+		}
+
+		return observable;
+	}
+
+	private admit(state = INITIAL_STATE): CircuitBreakerState {
+		const { rollingWindowInMilliseconds, sleepWindowInMilliseconds } = this.options;
+		const now = Date.now();
+		const next = { ...state, lastRequestTimeMs: now };
+
+		if (
+			rollingWindowInMilliseconds &&
+			now >= state.lastRequestTimeMs + rollingWindowInMilliseconds
+		) {
+			next.failuresCount = 0;
+			next.succeedsCount = 0;
+		}
+
+		if (state.status === CircuitBreakerStatus.Closed) {
+			return next;
+		}
+
+		if (state.openedAt + sleepWindowInMilliseconds! > now) {
+			throw new CircuitOpenedException();
+		}
+
+		// Only this request goes through. If it never settles, the next one is let in after the sleep window
+		return { ...next, status: CircuitBreakerStatus.HalfOpen, openedAt: now };
+	}
+
+	private record(state = INITIAL_STATE, failed: boolean, isProbe: boolean): CircuitBreakerState {
+		if (isProbe) {
+			return failed ? this.open(state) : this.close(state);
+		}
+
+		if (state.status !== CircuitBreakerStatus.Closed) {
+			return state;
+		}
+
+		const failuresCount = state.failuresCount + (failed ? 1 : 0);
+		const succeedsCount = state.succeedsCount + (failed ? 0 : 1);
+		const total = failuresCount + succeedsCount;
+
+		if (total < this.options.requestVolumeThreshold!) {
+			return { ...state, failuresCount, succeedsCount };
+		}
+
+		return (failuresCount / total) * 100 >= this.options.errorThresholdPercentage!
+			? this.open(state)
+			: this.close(state);
+	}
+
+	private open(state: CircuitBreakerState): CircuitBreakerState {
+		return {
+			...state,
+			status: CircuitBreakerStatus.Open,
+			openedAt: Date.now(),
+			failuresCount: 0,
+			succeedsCount: 0
+		};
+	}
+
+	private close(state: CircuitBreakerState): CircuitBreakerState {
+		return { ...INITIAL_STATE, lastRequestTimeMs: state.lastRequestTimeMs };
 	}
 
 	private getFallbackOrThrowError<T>(error: Error): Observable<T> {
