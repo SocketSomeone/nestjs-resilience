@@ -18,7 +18,7 @@ export class CacheStrategy extends Strategy<CacheOptions> {
 
 		return from(statesManager.get(key)).pipe(
 			switchMap(cache =>
-				cache
+				cache !== undefined
 					? of(cache)
 					: observable.pipe(tap(value => statesManager.set(key, value, this.options)))
 			)

@@ -1,4 +1,4 @@
-import { Observable, Subject, tap } from 'rxjs';
+import { defer, finalize, Observable, share, tap } from 'rxjs';
 
 import { DedupeOptions } from '../interfaces/index.js';
 import { BaseCommand } from '../commands/index.js';
@@ -10,7 +10,7 @@ export class DedupeStrategy extends Strategy<DedupeOptions> {
 			[DedupeStrategy.name, command, JSON.stringify(args)].join('/')
 	};
 
-	private readonly activeCommands = new Map<string, Subject<any>>();
+	private readonly activeCommands = new Map<string, Observable<any>>();
 
 	public constructor(options?: DedupeOptions) {
 		super({ ...DedupeStrategy.DEFAULT_OPTIONS, ...options });
@@ -23,27 +23,30 @@ export class DedupeStrategy extends Strategy<DedupeOptions> {
 	): Observable<T> {
 		const key = this.options.keyFn!(args, command);
 
-		if (this.activeCommands.has(key)) {
-			return this.activeCommands.get(key)!.asObservable();
-		}
+		return defer(() => {
+			const active = this.activeCommands.get(key);
 
-		const result = observable;
-		const subject = new Subject();
-		this.activeCommands.set(key, subject);
+			if (active) {
+				return active;
+			}
 
-		return result.pipe(
-			tap({
-				next: res => {
-					subject.next(res);
-					subject.complete();
-					this.activeCommands.delete(key);
-				},
-				error: err => {
-					subject.error(err);
-					subject.complete();
+			const release = () => {
+				if (this.activeCommands.get(key) === shared) {
 					this.activeCommands.delete(key);
 				}
-			})
-		);
+			};
+
+			const shared: Observable<T> = observable.pipe(
+				// Release before notifying, so that late callers start a new execution
+				tap({ next: release, error: release, complete: release }),
+				// Covers unsubscription, e.g. by the timeout strategy
+				finalize(release),
+				share()
+			);
+
+			this.activeCommands.set(key, shared);
+
+			return shared;
+		});
 	}
 }
