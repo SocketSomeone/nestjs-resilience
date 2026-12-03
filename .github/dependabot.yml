@@ -20,7 +20,3 @@ updates:
         dependency-type: development
       prod-deps:
         dependency-type: production
-    ignore:
-      # Must match the major version used by cache-manager
-      - dependency-name: keyv
-        update-types: ["version-update:semver-major"]
