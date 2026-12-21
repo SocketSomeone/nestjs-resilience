@@ -15,6 +15,11 @@ updates:
     schedule:
       interval: daily
     open-pull-requests-limit: 10
+    ignore:
+      # cache-manager 7 depends on keyv 5: keep them on the same major.
+      # Remove this rule when moving to a cache-manager release built on keyv 6.
+      - dependency-name: "keyv"
+        update-types: ["version-update:semver-major"]
     groups:
       dev-deps:
         dependency-type: development
