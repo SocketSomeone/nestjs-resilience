@@ -1,6 +1,6 @@
 name: PR Triage
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
@@ -14,7 +14,8 @@ permissions:
 jobs:
   label:
     name: Label
-    if: github.event.action != 'edited'
+    # Pull requests from forks get a read-only token, so they cannot be labelled.
+    if: github.event.action != 'edited' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Label pull request
